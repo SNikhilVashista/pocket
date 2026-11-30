@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Locked</title>
+<style>
+:root{--bg:#f6f7fb;--card:#fff;--ink:#111827;--muted:#6b7280;--line:#e5e7eb;--accent:#4f46e5;--bad:#c2410c}
+@media (prefers-color-scheme:dark){:root{--bg:#0e0f12;--card:#17191e;--ink:#eceef2;--muted:#878d99;--line:#262a31;--accent:#8b8cff;--bad:#ff7a66}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:16px}
+form{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:26px 22px;width:100%;max-width:360px}
+h1{font-size:20px;margin:0 0 4px}
+p{color:var(--muted);margin:0 0 18px;font-size:13.5px}
+input[type=password]{width:100%;font:inherit;padding:11px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
+label{display:flex;gap:8px;align-items:center;font-size:13.5px;color:var(--muted);margin:12px 0 16px}
+button{width:100%;font:inherit;font-weight:600;padding:11px;border:0;border-radius:10px;background:var(--accent);color:#fff;cursor:pointer}
+button:disabled{opacity:.6}
+#err{color:var(--bad);font-size:13.5px;min-height:20px;margin-top:10px}
+</style>
+</head>
+<body>
+<form id="f" autocomplete="off">
+  <h1>🔒 Locked</h1>
+  <p>Enter your password. Everything is decrypted on this device; nothing readable is stored online.</p>
+  <input id="pw" type="password" placeholder="Password" autocomplete="current-password" required>
+  <label><input id="rem" type="checkbox"> Remember on this phone</label>
+  <button id="go">Unlock</button>
+  <div id="err"></div>
+</form>
+<script>
+(() => {   // everything stays inside this function so nothing clashes with the dashboard once it opens
+const KEY = "mt-key", te = new TextEncoder(), $ = s => document.querySelector(s);
+const b64 = u => btoa(String.fromCharCode(...new Uint8Array(u))), unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+let blob = null;
+async function load() {
+  if (blob) return blob;
+  const r = await fetch("money.enc?t=" + Date.now(), {cache: "no-store"});
+  if (!r.ok) throw new Error("Couldn't download the data (" + r.status + ").");
+  const b = new Uint8Array(await r.arrayBuffer());
+  if (String.fromCharCode(...b.slice(0, 4)) !== "MTv1") throw new Error("Unexpected file.");
+  return blob = {salt: b.slice(4, 20), iv: b.slice(20, 32), ct: b.slice(32)};
+}
+async function derive(pw, salt) {
+  const base = await crypto.subtle.importKey("raw", te.encode(pw), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({name: "PBKDF2", salt, iterations: 600000, hash: "SHA-256"}, base, {name: "AES-GCM", length: 256}, true, ["decrypt"]);
+}
+const addScript = src => new Promise((ok, bad) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => bad(new Error("Couldn't load " + src.split("/").pop() + ". Check your connection.")); document.head.appendChild(s); });
+async function openDash(key) {
+  const {iv, ct} = await load();
+  const plain = await crypto.subtle.decrypt({name: "AES-GCM", iv}, key, ct);
+  const text = await new Response(new Blob([plain]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+  const d = JSON.parse(text), S = "scr" + "ipt";
+  // load the chart + spreadsheet libraries here (async), then drop their tags from the page we write
+  const libs = [...d.html.matchAll(new RegExp(`<${S} src="(https://[^"]+)"></${S}>`, "g"))];
+  for (const m of libs) await addScript(m[1]);
+  let html = d.html; libs.forEach(m => html = html.replace(m[0], ""));
+  const inject = `<${S}>window.__VAULT=${JSON.stringify({b64: d.xlsx, built: d.built})};</${S}>`;
+  document.open(); document.write(html.replace("<head>", "<head>" + inject)); document.close();
+}
+(async () => {   // remembered on this phone?
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY) || "null"); if (!saved) return;
+    const {salt} = await load();
+    if (saved.salt !== b64(salt)) { localStorage.removeItem(KEY); return; }
+    $("#go").disabled = true; $("#go").textContent = "Unlocking…";
+    await openDash(await crypto.subtle.importKey("raw", unb64(saved.key), "AES-GCM", true, ["decrypt"]));
+  } catch (e) { localStorage.removeItem(KEY); $("#go").disabled = false; $("#go").textContent = "Unlock"; }
+})();
+$("#f").onsubmit = async e => {
+  e.preventDefault(); $("#err").textContent = ""; $("#go").disabled = true; $("#go").textContent = "Unlocking…";
+  try {
+    const {salt} = await load(), key = await derive($("#pw").value, salt);
+    if ($("#rem").checked) { try { localStorage.setItem(KEY, JSON.stringify({salt: b64(salt), key: b64(await crypto.subtle.exportKey("raw", key))})); } catch (x) {} }
+    await openDash(key);
+  } catch (x) {
+    $("#err").textContent = x.name === "OperationError" ? "Wrong password." : (x.message || "Couldn't unlock.");
+    $("#go").disabled = false; $("#go").textContent = "Unlock";
+  }
+};
+})();
+</script>
+</body>
+</html>
