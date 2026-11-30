@@ -1,0 +1,27 @@
+name: prices
+on:
+  schedule:
+    - cron: "*/15 * * * *"   # asks every 15 min; GitHub often skips/delays scheduled runs, so this keeps it about hourly or better
+  workflow_dispatch: {}
+permissions:
+  contents: write
+  pages: write
+concurrency: prices
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch public market prices
+        run: python3 fetch_prices.py prices.json
+      - name: Save (one commit, history kept short)
+        run: |
+          git config user.name "prices-bot"
+          git config user.email "prices-bot@users.noreply.github.com"
+          git add prices.json
+          git commit --amend --no-edit
+          git push --force origin HEAD:main
+      - name: Rebuild the site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/${{ github.repository }}/pages/builds" || true
